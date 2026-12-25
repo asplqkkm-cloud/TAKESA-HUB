@@ -1,5 +1,5 @@
 -- ==============================================================================
--- 🦖 TAKESA HUB // WATER WALK (+2 STUDS) + PLAYER ESP + SAFE ANTI-WARP (FIXED)
+-- 🦖 TAKESA HUB // WATER WALK (+2 STUDS) + LINKED REALTIME ANTI-WARP + ESP
 -- ==============================================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -7,7 +7,7 @@ local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
-local UI_NAME = "TakesaHub_SafeAntiWarpUI_v2"
+local UI_NAME = "TakesaHub_LinkedWaterWarpESP_v3"
 
 local function getGuiParent()
 	if typeof(gethui) == "function" then
@@ -20,8 +20,7 @@ local function getGuiParent()
 		f:Destroy()
 	end)
 	if okCore then return CoreGui end
-	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
-	return pg
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
 end
 
 local guiParent = getGuiParent()
@@ -36,18 +35,18 @@ end
 
 local Config = {
 	WaterWalk = true,
+	LinkAntiWarp = true,    -- ผูกกันวาร์ปเรียลไทม์กับโหมดเดินบนน้ำ
 	LockSwimOff = true,
-	PlateOffsetY = 2.0,
+	PlateOffsetY = 2.0,     -- ห่างจากผิวน้ำ 2 สตั๊ด
 	PlateSize = 16,
 
 	PlayerESP = true,
 
-	AntiWarpLock = false,
-	WarpTolerance = 18,
-	WarpCooldown = 0.35,
+	MaxStepPerFrame = 22,   -- ระยะกระชากที่ถือว่าโดนดึงกลับ/วาร์ปผิดปกติ
+	WarpCooldown = 0.35,    -- คูลดาวน์กันลูปค้าง
 }
 
--- 🌊 เดินบนน้ำห่างจากผิวน้ำ 2 สตั๊ด
+-- 🌊 แผ่นพยุงเดินบนน้ำ
 local waterPlate = Instance.new("Part")
 waterPlate.Name = "TakesaWaterPlate_2Studs"
 waterPlate.Anchored = true
@@ -149,27 +148,47 @@ local function findAnyWaterSurfaceY(pos)
 	return bestY
 end
 
-local function updateWaterWalk()
+-- 🛡️ ตัวแปรกันวาร์ปเรียลไทม์ที่ผูกกับเดินบนน้ำ
+local lastTrackCFrame = nil
+local lastWarpFix = 0
+local statusLabelRef = nil
+
+local function resetWarpTracker()
+	lastTrackCFrame = nil
+end
+
+local function updateWaterAndRealtimeAntiWarp()
 	if not waterPlate or not waterPlate.Parent then return end
-	if not Config.WaterWalk then
-		waterPlate.CanCollide = false
-		return
-	end
+
 	local char = getChar()
 	local hum = getHum(char)
 	local root = getRoot(char)
-	if not (char and hum and root) or hum.Health <= 0 then
+
+	if not Config.WaterWalk then
 		waterPlate.CanCollide = false
+		resetWarpTracker()
+		if statusLabelRef then
+			statusLabelRef.Text = "สถานะ: เดินบนน้ำ [ปิด] • กันวาร์ปเรียลไทม์ [พัก]"
+		end
 		return
 	end
 
+	if not (char and hum and root) or hum.Health <= 0 then
+		waterPlate.CanCollide = false
+		resetWarpTracker()
+		return
+	end
+
+	-- 1) เดินบนน้ำห่าง 2 สตั๊ด
 	local waterY = findAnyWaterSurfaceY(root.Position)
+	local onWater = false
 	if waterY then
 		local plateY = waterY + Config.PlateOffsetY
 		if root.Position.Y >= plateY - 6 then
 			waterPlate.Size = Vector3.new(Config.PlateSize, 1, Config.PlateSize)
 			waterPlate.CFrame = CFrame.new(root.Position.X, plateY, root.Position.Z)
 			waterPlate.CanCollide = true
+			onWater = true
 
 			if Config.LockSwimOff then
 				pcall(function()
@@ -179,19 +198,56 @@ local function updateWaterWalk()
 					end
 				end)
 			end
-			return
 		end
 	end
 
-	waterPlate.CanCollide = false
-	if Config.LockSwimOff then
-		pcall(function()
-			hum:SetStateEnabled(Enum.HumanoidStateType.Swimming, true)
-		end)
+	if not onWater then
+		waterPlate.CanCollide = false
+		if Config.LockSwimOff then
+			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.Swimming, true)
+			end)
+		end
+	end
+
+	-- 2) กันวาร์ปเรียลไทม์อัตโนมัติเมื่อเดินบนน้ำเปิดอยู่
+	if not Config.LinkAntiWarp then
+		lastTrackCFrame = root.CFrame
+		if statusLabelRef then
+			statusLabelRef.Text = "สถานะ: เดินบนน้ำ [เปิด] • ผูกกันวาร์ป [ปิด]"
+		end
+		return
+	end
+
+	local currentCF = root.CFrame
+	if not lastTrackCFrame then
+		lastTrackCFrame = currentCF
+		return
+	end
+
+	local dist = (currentCF.Position - lastTrackCFrame.Position).Magnitude
+	local now = os.clock()
+	if dist > Config.MaxStepPerFrame then
+		if (now - lastWarpFix) >= Config.WarpCooldown then
+			lastWarpFix = now
+			pcall(function()
+				root.CFrame = lastTrackCFrame
+			end)
+			if statusLabelRef then
+				statusLabelRef.Text = string.format("สถานะ: กันการดึงกลับ (%.0fm) แล้ว", dist)
+			end
+		end
+	else
+		lastTrackCFrame = currentCF
+		if statusLabelRef then
+			statusLabelRef.Text = onWater
+				and "สถานะ: เดินบนน้ำ (+2) & กันวาร์ปเรียลไทม์ [ทำงาน]"
+				or "สถานะ: รอผิวน้ำ • กันวาร์ปเรียลไทม์ [สแตนด์บาย]"
+		end
 	end
 end
 
--- 🏷️ มองทะลุผู้เล่น + ชื่อ/ระยะ
+-- 🏷️ ESP ชื่อ + ระยะผู้เล่น
 local espHighlights = {}
 local espBillboards = {}
 
@@ -298,42 +354,6 @@ Players.PlayerRemoving:Connect(function(plr)
 	if espBillboards[plr] then pcall(function() espBillboards[plr]:Destroy() end) espBillboards[plr] = nil end
 end)
 
--- 🛡️ กันวาร์ปแบบปลอดภัย
-local lockedAnchorCFrame = nil
-local lastWarpFix = 0
-
-local function setAnchorHere()
-	local char = getChar()
-	local root = getRoot(char)
-	if root then
-		lockedAnchorCFrame = root.CFrame
-	end
-end
-
-local function updateAntiWarp()
-	if not Config.AntiWarpLock then return end
-	local now = os.clock()
-	if (now - lastWarpFix) < Config.WarpCooldown then return end
-
-	local char = getChar()
-	local hum = getHum(char)
-	local root = getRoot(char)
-	if not (char and hum and root) or hum.Health <= 0 then return end
-
-	if not lockedAnchorCFrame then
-		lockedAnchorCFrame = root.CFrame
-		return
-	end
-
-	local dist = (root.Position - lockedAnchorCFrame.Position).Magnitude
-	if dist > Config.WarpTolerance then
-		lastWarpFix = now
-		pcall(function()
-			root.CFrame = lockedAnchorCFrame
-		end)
-	end
-end
-
 -- 🎨 UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = UI_NAME
@@ -343,7 +363,7 @@ screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 310, 0, 296)
+mainFrame.Size = UDim2.new(0, 310, 0, 252)
 mainFrame.Position = UDim2.new(0.03, 0, 0.14, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(18, 24, 34)
 mainFrame.BorderSizePixel = 0
@@ -367,7 +387,7 @@ titleLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
 titleLbl.TextSize = 11
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-titleLbl.Text = "🦖 TAKESA HUB // น้ำ +2 • ชื่อ ESP • กันวาร์ป"
+titleLbl.Text = "🦖 TAKESA HUB // น้ำ +2 + กันวาร์ปเรียลไทม์"
 titleLbl.Parent = header
 
 local minBtn = Instance.new("TextButton")
@@ -403,7 +423,7 @@ body.Parent = mainFrame
 
 local function makeToggle(text, yPos, initial, cb)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 34)
+	btn.Size = UDim2.new(1, 0, 0, 36)
 	btn.Position = UDim2.new(0, 0, 0, yPos)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 10
@@ -423,56 +443,35 @@ local function makeToggle(text, yPos, initial, cb)
 		refresh()
 		cb(state)
 	end)
-	return btn, function(s) state = s refresh() end
 end
 
-makeToggle("🌊 เดินบนน้ำ (ห่าง 2 สตั๊ด)", 0, Config.WaterWalk, function(v)
+makeToggle("🌊 เดินบนน้ำ (+2) + กันวาร์ปอัตโนมัติ", 0, Config.WaterWalk, function(v)
 	Config.WaterWalk = v
+	resetWarpTracker()
 	if not v then waterPlate.CanCollide = false end
 end)
 
-makeToggle("🏷️ มองทะลุผู้เล่น + ชื่อ/ระยะ", 40, Config.PlayerESP, function(v)
+makeToggle("🔗 ผูกกันวาร์ปเรียลไทม์กับเดินบนน้ำ", 44, Config.LinkAntiWarp, function(v)
+	Config.LinkAntiWarp = v
+	resetWarpTracker()
+end)
+
+makeToggle("🏷️ มองทะลุผู้เล่น + ชื่อ/ระยะ", 88, Config.PlayerESP, function(v)
 	Config.PlayerESP = v
 	if not v then clearPlayerESP() end
 end)
 
-local _, setWarpBtnState = makeToggle("🛡️ กันวาร์ป (ปลอดภัย ไม่ค้าง)", 80, Config.AntiWarpLock, function(v)
-	Config.AntiWarpLock = v
-	if v then
-		setAnchorHere()
-	else
-		lockedAnchorCFrame = nil
-	end
-end)
-
-local reAnchorBtn = Instance.new("TextButton")
-reAnchorBtn.Size = UDim2.new(1, 0, 0, 32)
-reAnchorBtn.Position = UDim2.new(0, 0, 0, 120)
-reAnchorBtn.Font = Enum.Font.GothamBold
-reAnchorBtn.TextSize = 10
-reAnchorBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-reAnchorBtn.BackgroundColor3 = Color3.fromRGB(165, 105, 30)
-reAnchorBtn.Text = "📌 อัปเดตจุดล็อกกันวาร์ปเป็นที่ยืนปัจจุบัน"
-reAnchorBtn.Parent = body
-Instance.new("UICorner", reAnchorBtn).CornerRadius = UDim.new(0, 7)
-
-reAnchorBtn.MouseButton1Click:Connect(function()
-	setAnchorHere()
-	Config.AntiWarpLock = true
-	setWarpBtnState(true)
-end)
-
-local infoLbl = Instance.new("TextLabel")
-infoLbl.Size = UDim2.new(1, 0, 0, 72)
-infoLbl.Position = UDim2.new(0, 0, 0, 160)
-infoLbl.BackgroundColor3 = Color3.fromRGB(14, 19, 28)
-infoLbl.TextColor3 = Color3.fromRGB(175, 195, 220)
-infoLbl.TextSize = 9
-infoLbl.TextWrapped = true
-infoLbl.Font = Enum.Font.Gotham
-infoLbl.Text = "แก้จุดค้างตอนโหลด UI แล้ว • หากยังรันไม่ขึ้นให้ดู Console ของตัวรันว่าฟ้องบรรทัดไหน"
-infoLbl.Parent = body
-Instance.new("UICorner", infoLbl).CornerRadius = UDim.new(0, 7)
+statusLabelRef = Instance.new("TextLabel")
+statusLabelRef.Size = UDim2.new(1, 0, 0, 56)
+statusLabelRef.Position = UDim2.new(0, 0, 0, 134)
+statusLabelRef.BackgroundColor3 = Color3.fromRGB(14, 19, 28)
+statusLabelRef.TextColor3 = Color3.fromRGB(175, 230, 210)
+statusLabelRef.TextSize = 9
+statusLabelRef.TextWrapped = true
+statusLabelRef.Font = Enum.Font.Gotham
+statusLabelRef.Text = "สถานะ: พร้อมใช้งาน"
+statusLabelRef.Parent = body
+Instance.new("UICorner", statusLabelRef).CornerRadius = UDim.new(0, 7)
 
 minBtn.MouseButton1Click:Connect(function()
 	mainFrame.Visible = false
@@ -485,8 +484,7 @@ openBtn.MouseButton1Click:Connect(function()
 end)
 
 RunService.Stepped:Connect(function()
-	pcall(updateWaterWalk)
-	pcall(updateAntiWarp)
+	pcall(updateWaterAndRealtimeAntiWarp)
 end)
 
 local lastEsp = 0
@@ -499,9 +497,7 @@ end)
 
 LocalPlayer.CharacterAdded:Connect(function()
 	waterPlate.CanCollide = false
-	lockedAnchorCFrame = nil
-	setWarpBtnState(false)
-	Config.AntiWarpLock = false
+	resetWarpTracker()
 	if screenGui.Parent ~= guiParent then
 		screenGui.Parent = guiParent
 	end
